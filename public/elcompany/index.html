@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>EL Company Engine Lab</title>
+<meta name="theme-color" content="#07060c">
+<meta name="description" content="EL Company Engine Lab v3: synthesized engine sounds, drag strip, dyno, tuning garage and a live dash.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><h1 id="title">EL COMPANY</h1><span class="ver">V3</span></div>
+    <div class="head-actions">
+      <button id="btnInstall" class="chip" hidden data-i18n="install">Install</button>
+      <button id="btnRecords" class="chip" aria-label="Records">🏆</button>
+      <button id="btnGarage" class="chip on"><span data-i18n="garage">Garage</span> <b id="pts">0</b></button>
+      <button id="btnSettings" class="chip" aria-label="Settings">⚙︎</button>
+    </div>
+  </header>
+
+  <section class="garage">
+    <select id="carSel" aria-label="Car"></select>
+    <button id="btnTune" class="chip"></button>
+  </section>
+
+  <nav class="modes" role="tablist">
+    <button data-mode="free" role="tab" data-i18n="modeFree">Free rev</button>
+    <button data-mode="drag" role="tab" data-i18n="modeDrag">Drag strip</button>
+    <button data-mode="dyno" role="tab" data-i18n="modeDyno">Dyno</button>
+  </nav>
+
+  <main>
+    <section class="dash">
+      <div class="stage" id="stage">
+        <canvas id="scene3d" aria-label="3D view"></canvas>
+        <div class="loading" id="loading"><b>EL COMPANY</b><span>Loading 3D…</span></div>
+        <div id="shift" aria-hidden="true"></div>
+        <div class="hud-tl">
+          <div class="carrow" id="carRow">
+            <svg id="carIcon" viewBox="0 0 200 80" aria-hidden="true"></svg>
+            <div class="cartxt"><b id="carName"></b><small id="carSpec"></small></div>
+          </div>
+          <div class="meters">
+            <div class="boost" id="boostWrap" hidden>
+              <span data-i18n="boost">Boost</span>
+              <div class="bar"><i id="boostBar"></i></div>
+              <b id="boostVal">0.00 bar</b>
+            </div>
+            <div class="boost nos" id="nosWrap" hidden>
+              <span>NOS</span>
+              <div class="bar"><i id="nosBar"></i></div>
+              <b id="nosVal">100%</b>
+            </div>
+          </div>
+        </div>
+        <button id="btnCam" class="chip cam" type="button">🎥 Auto</button>
+        <div class="tree" id="tree" data-for="drag" hidden aria-label="Start lights">
+          <i data-l="pre"></i><i data-l="stage"></i><i data-l="a1"></i><i data-l="a2"></i><i data-l="a3"></i><i data-l="go"></i><i data-l="foul"></i>
+        </div>
+        <canvas id="gauge"></canvas>
+      </div>
+
+      <div class="panel" data-for="free">
+        <div class="stats">
+          <div class="stat"><small>0–100 <span class="u100">km/h</span></small><b id="t100">0.00</b><em id="b100">—</em></div>
+          <div class="stat"><small>100–200 <span class="u100">km/h</span></small><b id="t200">0.00</b><em id="b200">—</em></div>
+          <div class="stat"><small data-i18n="dist">Distance</small><b id="dist">0 m</b><em id="vmax">—</em></div>
+        </div>
+        <button id="btnResetTimer" class="chip small" data-i18n="reset">Reset</button>
+      </div>
+
+      <div class="panel" data-for="drag" hidden>
+        <canvas id="strip"></canvas>
+        <div class="dragres" id="dragRes"></div>
+      </div>
+
+      <div class="panel" data-for="dyno" hidden>
+        <canvas id="dyno" width="1280" height="720"></canvas>
+        <div class="dynores" id="dynoRes"></div>
+      </div>
+    </section>
+
+    <section class="controls">
+      <button id="btnEngine" class="big primary" data-i18n="startEngine">Start engine</button>
+
+      <div class="gearbox">
+        <button id="gDown" class="round" aria-label="Gear down">−</button>
+        <div class="gearlabel"><small data-i18n="gear">Gear</small><b id="gearTxt">N</b></div>
+        <button id="gUp" class="round" aria-label="Gear up">+</button>
+      </div>
+
+      <div class="pedals" id="pedals">
+        <button id="btnBrake" class="pedal brake" data-i18n="brake">Brake</button>
+        <button id="btnNos" class="pedal nos" hidden>NOS</button>
+        <button id="btnRev" class="pedal rev" data-i18n="rev">Rev</button>
+      </div>
+
+      <div class="extras" data-for="free">
+        <button id="btnDemo" class="chip" data-i18n="demo">▶ Demo run · 0–130</button>
+        <button id="btnLaunch" class="chip" data-i18n="launch">🏁 Launch control</button>
+      </div>
+      <div class="extras" data-for="drag" hidden>
+        <label class="rival"><span data-i18n="rival">Rival</span><select id="rivalSel"></select></label>
+        <button id="btnStage" class="chip go" data-i18n="stage">🚦 Stage</button>
+        <button id="btnShare" class="chip" data-i18n="share" hidden>Share</button>
+      </div>
+      <div class="extras" data-for="dyno" hidden>
+        <button id="btnDyno" class="chip go" data-i18n="runDyno">⚡ Run dyno pull</button>
+        <button id="btnShareDyno" class="chip" data-i18n="share" hidden>Share</button>
+      </div>
+      <p class="hint" id="hint" data-i18n="hint">Hold Rev to rev in neutral. Shift with + / − (or arrow keys).</p>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog" class="sheet">
+    <div class="sheet-head"><h2 data-i18n="settings">Settings</h2><button class="chip" value="close" data-i18n="close">Close</button></div>
+
+    <label><span data-i18n="language">Language</span>
+      <select id="sLang"><option value="en">English</option><option value="ar">العربية</option></select></label>
+
+    <label><span data-i18n="dashName">Dash name</span><input id="sName" maxlength="16"></label>
+
+    <label><span data-i18n="dashStyle">Dash style</span>
+      <select id="sStyle"><option value="classic">Classic</option><option value="rainbow">Rainbow</option><option value="red">Red</option><option value="ice">Ice</option><option value="royal">Royal purple</option></select></label>
+
+    <label><span data-i18n="theme">Theme</span>
+      <select id="sTheme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+
+    <label><span data-i18n="units">Units</span>
+      <select id="sUnits"><option value="kmh">km/h</option><option value="mph">mph</option></select></label>
+
+    <label><span data-i18n="volume">Volume</span><input id="sVol" type="range" min="0" max="100"></label>
+
+    <label><span data-i18n="gearboxMode">Gearbox</span>
+      <select id="sBox"><option value="auto">Auto</option><option value="limit">Rev-limit</option><option value="manual">Manual</option></select></label>
+
+    <label><span data-i18n="bov">Blow-off valve</span>
+      <select id="sBov"><option value="off">Off</option><option value="stock">Stock</option><option value="sharp">Sharp</option><option value="flutter">Flutter</option></select></label>
+
+    <label><span data-i18n="bangs">Exhaust bangs</span>
+      <select id="sBangs"><option value="1">On</option><option value="0">Off</option></select></label>
+
+    <label><span data-i18n="gpsMode">Speed source</span>
+      <select id="sGps"><option value="0">Pedals</option><option value="1">GPS</option></select></label>
+
+    <label><span data-i18n="quality">Graphics</span>
+      <select id="sQuality"><option value="high" data-i18n="qHigh">High (bloom + shadows)</option><option value="low" data-i18n="qLow">Battery saver</option></select></label>
+    <label><span data-i18n="paint">Paint</span>
+      <select id="sPaint"><option value="auto" data-i18n="paintAuto">Factory</option><option value="gold">Gold</option><option value="purple">Royal purple</option><option value="black">Black</option><option value="white">Pearl white</option><option value="red">Red</option><option value="nardo">Nardo grey</option><option value="blue">Blue</option></select></label>
+    <label class="row"><span data-i18n="glow">Underglow</span><input id="sGlow" type="checkbox"></label>
+    <label class="row"><span data-i18n="haptics">Vibration</span><input id="sHaptics" type="checkbox"></label>
+    <label class="row"><span data-i18n="showCar">Show car icon</span><input id="sShowCar" type="checkbox"></label>
+    <label><span data-i18n="carPos">Car icon position</span>
+      <select id="sCarPos"><option value="left" data-i18n="left">Left</option><option value="right" data-i18n="right">Right</option></select></label>
+    <label><span data-i18n="carSize">Car icon size</span><input id="sCarSize" type="range" min="60" max="200"></label>
+    <label class="row"><span data-i18n="showDemo">Show demo button</span><input id="sShowDemo" type="checkbox"></label>
+    <label class="row"><span data-i18n="showLaunch">Show launch control</span><input id="sShowLaunch" type="checkbox"></label>
+
+    <button class="chip" id="sReset" value="x" data-i18n="resetAll">Reset to defaults</button>
+    <p class="hint">EL COMPANY Engine Lab · v3.0 · 3D</p>
+  </form>
+</dialog>
+
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/jsm/" } }</script>
+<script src="engine-dsp.js"></script>
+<script src="audio.js"></script>
+<script src="app.js"></script>
+<script src="garage.js"></script>
+<script src="modes.js"></script>
+<script type="module" src="scene.js"></script>
+<script>
+  // if the 3D module cannot run (very old browser / no WebGL), keep the full app with a flat dash
+  setTimeout(function () { var st = document.getElementById('stage'); if (st && !st.classList.contains('ready')) st.classList.add('no3d'); }, 9000);
+</script>
+</body>
+</html>
