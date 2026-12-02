@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Lego Honeycomb</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f1dcb4; }
+  canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries as _merge } from 'three/addons/utils/BufferGeometryUtils.js';
+const mergeGeometries = (gs) => _merge(gs.map(g => g.index ? g.toNonIndexed() : g));
+
+/* =====================================================================
+   How a honeycomb forms, built from LEGO-style bricks.
+   One loop = 4 s = exactly one row of hexagonal cells. The camera dollies
+   back by one cell (7 studs) per loop, so frame 0 == frame N (seamless).
+   Everything is a pure function of the loop phase u in [0,1).
+   ===================================================================== */
+
+const CAPTURE = new URLSearchParams(location.search).has('capture');
+const LOOP_SECONDS = 4;
+const TAU = Math.PI * 2;
+
+// ---- lattice (units: 1 = one stud pitch) ----
+const P = 7;                      // depth period of the comb (cell height) — integer so baseplate studs repeat
+const R = P / Math.sqrt(3);       // hexagon circumradius (flat-top)
+const CS = 1.5 * R;               // column spacing
+const BH = 1.2;                   // brick height
+const WT = 0.96;                  // wall thickness (1 stud brick)
+const NL = 3;                     // wall layers
+const WALL_TOP = NL * BH;
+const STUD_R = 0.3, STUD_H = 0.18;
+const APO_IN = (Math.sqrt(3) / 2) * R - WT / 2 - 0.03;
+const R_IN = APO_IN / Math.cos(Math.PI / 6);
+const BEE_S = 1.3;                // minifig scale
+
+// ---- timing (in loops; a cell's "age" = u - T) ----
+const NP = 15;                    // pieces per cell (3 layers x [edge, corner, edge, corner, edge])
+const TOSS_DT = 0.05;             // a brick tossed every 0.2 s
+const FD = 0.1;                   // brick flight time
+const HONEY_A0 = 1.27, HONEY_A1 = 2.0;
+const CAP_DROP = 2.38, CAP_LAND = 2.48;
+const HONEY_MAX = WALL_TOP - 0.55;
+
+// ---- colours ----
+const COL = {
+  wall: 0xF5AC10, honey: 0xC95A00, cap: 0xF7D670, base: 0x7E4725, baseStud: 0x7E4725,
+  beeYellow: 0xF7BE14, black: 0x1C1C20, pot: 0xB8683A, potDark: 0x8E4E22, fog: 0xEBD2A6,
+};
+
+// ---------------------------------------------------------------------
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const smoother = t => { t = clamp01(t); return t * t * t * (t * (t * 6 - 15) + 10); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const hermite = (p0, p1, m0, m1, s) => {
+  const s2 = s * s, s3 = s2 * s;
+  return (2 * s3 - 3 * s2 + 1) * p0 + (s3 - 2 * s2 + s) * m0 + (-2 * s3 + 3 * s2) * p1 + (s3 - s2) * m1;
+};
+const colPhase = c => (((c % 2) + 2) % 2) ? 0.5 : 0;
+const colX = c => c * CS;
+
+// ---------------------------------------------------------------------
+// renderer / scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: CAPTURE });
+renderer.setPixelRatio(CAPTURE ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.9;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(COL.fog);
+scene.fog = new THREE.Fog(COL.fog, 62, 135);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(34, 9 / 16, 0.5, 400);
+const CAM = { pitch: THREE.MathUtils.degToRad(52), dist: 46, ty: 3.2, zt: -6.6, fov916: 34 };
+
+const hemi = new THREE.HemisphereLight(0xfff4e2, 0x6e4a2c, 0.6);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xfff0da, 2.15);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.bias = -0.0003;
+sun.shadow.normalBias = 0.03;
+const sc = sun.shadow.camera;
+sc.left = -48; sc.right = 48; sc.top = 48; sc.bottom = -48; sc.near = 1; sc.far = 220;
+scene.add(sun, sun.target);
+const fill = new THREE.DirectionalLight(0xdfe9ff, 0.55);
+fill.position.set(30, 25, 40);
+scene.add(fill);
+
+// ---------------------------------------------------------------------
+// materials
+const plastic = (color, o = {}) => new THREE.MeshPhysicalMaterial({
+  color, roughness: 0.3, metalness: 0, clearcoat: 0.55, clearcoatRoughness: 0.18, envMapIntensity: 0.55, ...o,
+});
+const M = {
+  wall: plastic(COL.wall),
+  cap: plastic(COL.cap, { roughness: 0.34 }),
+  base: plastic(COL.base, { roughness: 0.42, clearcoat: 0.3 }),
+  honey: new THREE.MeshPhysicalMaterial({
+    color: COL.honey, roughness: 0.14, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.08,
+    transparent: true, opacity: 0.94, flatShading: true, emissive: 0xb04a00, emissiveIntensity: 0.6, envMapIntensity: 0.35,
+  }),
+  black: plastic(COL.black, { roughness: 0.32 }),
+  yellow: plastic(COL.beeYellow),
+  pot: plastic(COL.pot, { roughness: 0.38 }),
+};
+
+// ---------------------------------------------------------------------
+// geometry helpers
+const lathe = (pts, seg) => new THREE.LatheGeometry(pts.map(p => new THREE.Vector2(p[0], p[1])), seg);
+function studGeo(r = STUD_R, h = STUD_H, seg = 18) {
+  return lathe([[0.0001, 0], [r, 0], [r, h - 0.045], [r - 0.02, h - 0.012], [r - 0.055, h], [0.0001, h]], seg);
+}
+function hexShape(r) {
+  const s = new THREE.Shape();
+  for (let k = 0; k < 6; k++) {
+    const a = k * Math.PI / 3, x = r * Math.cos(a), y = r * Math.sin(a);
+    k ? s.lineTo(x, y) : s.moveTo(x, y);
+  }
+  s.closePath();
+  return s;
+}
+// world position of a hex vertex (flat-top). angle measured with "screen-up" = -z
+const hexV = (cx, cz, deg, r = R) => {
+  const a = THREE.MathUtils.degToRad(deg);
+  return new THREE.Vector3(cx + r * Math.cos(a), 0, cz - r * Math.sin(a));
+};
+
+const EDGE_LEN = R - 0.6;
+const G = {};
+{
+  const parts = [new RoundedBoxGeometry(EDGE_LEN, BH - 0.02, WT, 2, 0.07)];
+  for (const sx of [-1, 0, 1]) { const s = studGeo(); s.translate(sx, (BH - 0.02) / 2, 0); parts.push(s); }
+  G.edge = mergeGeometries(parts);
+
+  const h = BH - 0.02, r = 0.5;
+  const body = lathe([[0.0001, -h / 2], [r - 0.06, -h / 2], [r, -h / 2 + 0.06], [r, h / 2 - 0.06], [r - 0.06, h / 2], [0.0001, h / 2]], 26);
+  const s = studGeo(); s.translate(0, h / 2, 0);
+  G.corner = mergeGeometries([body, s]);
+
+  G.baseStud = studGeo(STUD_R, STUD_H, 14);
+
+  G.honey = new THREE.CylinderGeometry(R_IN, R_IN, 1, 6, 1, false, Math.PI / 6);
+  G.honey.translate(0, 0.5, 0);
+
+  // wax cap: bevelled hex plate with 19 studs, inset into the cell
+  const t = 0.5, bev = 0.08;
+  const plate = new THREE.ExtrudeGeometry(hexShape(R_IN - 0.1 - bev), {
+    depth: t - 2 * bev, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 1,
+  });
+  plate.rotateX(-Math.PI / 2);
+  plate.translate(0, bev, 0);
+  const capParts = [plate];
+  for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) {
+    if (Math.abs(a + b) > 2) continue;
+    const sx = a + b * 0.5, sz = b * Math.sqrt(3) / 2;
+    const st = studGeo(STUD_R, STUD_H, 14); st.translate(sx, t, sz); capParts.push(st);
+  }
+  G.cap = mergeGeometries(capParts);
+}
+
+// ---------------------------------------------------------------------
+// minifig bee
+function canvasTex(w, h, draw) {
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  draw(cv.getContext('2d'), w, h);
+  const tx = new THREE.CanvasTexture(cv);
+  tx.colorSpace = THREE.SRGBColorSpace;
+  tx.anisotropy = 4;
+  return tx;
+}
+const faceTex = canvasTex(1024, 288, (g) => {
+  g.fillStyle = '#F8C91F'; g.fillRect(0, 0, 1024, 288);
+  const cx = 512;
+  g.fillStyle = '#18181a';
+  for (const dx of [-66, 66]) { g.beginPath(); g.ellipse(cx + dx, 128, 25, 33, 0, 0, TAU); g.fill(); }
+  g.fillStyle = '#ffffff';
+  for (const dx of [-66, 66]) { g.beginPath(); g.arc(cx + dx + 8, 116, 9, 0, TAU); g.fill(); }
+  g.strokeStyle = '#18181a'; g.lineWidth = 12; g.lineCap = 'round';
+  g.beginPath(); g.arc(cx, 166, 52, 0.18 * Math.PI, 0.82 * Math.PI); g.stroke();
+  g.fillStyle = 'rgba(238,105,80,0.55)';
+  for (const dx of [-120, 120]) { g.beginPath(); g.ellipse(cx + dx, 186, 24, 14, 0, 0, TAU); g.fill(); }
+});
+const stripeTex = canvasTex(8, 256, (g) => {
+  // v=0 bottom .. v=1 top (canvas y is flipped)
+  const band = (v0, v1, c) => { g.fillStyle = c; g.fillRect(0, (1 - v1) * 256, 8, (v1 - v0) * 256); };
+  band(0, 1, '#F8C91F'); band(0, 0.2, '#1C1C20'); band(0.42, 0.62, '#1C1C20');
+});
+const wingTex = canvasTex(256, 256, (g) => {
+  g.clearRect(0, 0, 256, 256);
+  g.beginPath(); g.arc(128, 128, 122, 0, TAU);
+  const grd = g.createRadialGradient(40, 128, 10, 128, 128, 130);
+  grd.addColorStop(0, 'rgba(255,255,255,0.62)'); grd.addColorStop(1, 'rgba(205,232,255,0.38)');
+  g.fillStyle = grd; g.fill();
+  g.lineWidth = 8; g.strokeStyle = 'rgba(255,255,255,0.95)'; g.stroke();
+  g.lineWidth = 4; g.strokeStyle = 'rgba(255,255,255,0.75)';
+  for (const a of [-0.75, -0.25, 0.25, 0.75]) {
+    g.beginPath(); g.moveTo(10, 128); g.quadraticCurveTo(110, 128 + a * 40, 128 + 120 * Math.cos(a), 128 + 120 * Math.sin(a)); g.stroke();
+  }
+});
+const M_face = plastic(0xffffff, { map: faceTex });
+const M_torso = plastic(0xffffff, { map: stripeTex });
+const M_wing = new THREE.MeshPhysicalMaterial({
+  map: wingTex, transparent: true, side: THREE.DoubleSide, depthWrite: false, roughness: 0.15,
+  clearcoat: 1, envMapIntensity: 1.2, iridescence: 0.6, iridescenceIOR: 1.3,
+});
+
+const BG = {}; // bee geometries (shared)
+{
+  BG.hip = new RoundedBoxGeometry(1.95, 0.32, 0.86, 2, 0.06);
+  BG.leg = new RoundedBoxGeometry(0.93, 1.3, 0.84, 2, 0.08);
+  BG.foot = new RoundedBoxGeometry(0.93, 0.3, 1.04, 2, 0.08);
+  const torso = new RoundedBoxGeometry(1.95, 1.5, 0.86, 2, 0.08);
+  const pos = torso.attributes.position, uv = torso.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i), t = (y + 0.75) / 1.5;
+    pos.setX(i, pos.getX(i) * lerp(1, 0.77, t));
+    pos.setZ(i, pos.getZ(i) * lerp(1, 0.92, t));
+    pos.setY(i, y + 0.75);
+    uv.setXY(i, 0.5, t);
+  }
+  BG.torso = torso;
+  BG.arm = new THREE.CapsuleGeometry(0.25, 0.7, 6, 14);
+  BG.wrist = new THREE.CylinderGeometry(0.14, 0.14, 0.22, 12);
+  BG.hand = new THREE.TorusGeometry(0.2, 0.09, 10, 20, Math.PI * 1.55);
+  BG.neck = new THREE.CylinderGeometry(0.32, 0.32, 0.14, 18);
+  const head = lathe([[0.0001, 0], [0.5, 0], [0.58, 0.04], [0.6, 0.12], [0.6, 0.93], [0.58, 1.01], [0.5, 1.05], [0.0001, 1.05]], 40);
+  // re-map lathe so the face sits on +z and v follows height
+  {
+    const hp = head.attributes.position, hu = head.attributes.uv;
+    for (let i = 0; i < hp.count; i++) {
+      const x = hp.getX(i), z = hp.getZ(i);
+      let u = Math.atan2(x, z) / TAU + 0.5;
+      hu.setXY(i, u, hp.getY(i) / 1.05);
+    }
+  }
+  BG.head = head;
+  BG.helmet = new THREE.SphereGeometry(0.67, 32, 14, 0, TAU, 0, Math.PI * 0.45);
+  BG.ball = new THREE.SphereGeometry(0.14, 16, 10);
+  BG.wing = new THREE.CircleGeometry(1, 36);
+  BG.wing.scale(1.05, 0.56, 1); BG.wing.translate(1.0, 0, 0);
+  BG.wingSmall = new THREE.CircleGeometry(1, 30);
+  BG.wingSmall.scale(0.72, 0.4, 1); BG.wingSmall.translate(0.68, 0, 0);
+  const antCurve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.12, 0.45, 0.05), new THREE.Vector3(0.42, 0.72, 0.2));
+  BG.antenna = new THREE.TubeGeometry(antCurve, 16, 0.05, 8, false);
+  BG.antTip = antCurve.getPoint(1);
+  // honey pot
+  BG.pot = lathe([[0.0001, 0], [0.4, 0], [0.52, 0.12], [0.6, 0.42], [0.55, 0.72], [0.42, 0.86], [0.47, 0.92], [0.52, 1.0], [0.4, 1.0], [0.37, 0.93], [0.0001, 0.93]], 28);
+  BG.potHoney = new THREE.CylinderGeometry(0.38, 0.38, 0.04, 24);
+  BG.stream = new THREE.CylinderGeometry(0.2, 0.16, 1, 16, 1, true);
+  BG.stream.translate(0, -0.5, 0); // top at origin, extends down 1 unit
+}
+
+const SHOULDER_Y = 1.62, HAND_L = 1.12;
+const anchorLocal = (arm, out) => out.set(0, SHOULDER_Y - HAND_L * Math.cos(arm) + 0.05, -HAND_L * Math.sin(arm) + 0.18);
+
+function makeBee() {
+  const root = new THREE.Group();
+  const add = (geo, mat, parent, x = 0, y = 0, z = 0) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z);
+    m.castShadow = true; m.receiveShadow = true; parent.add(m); return m;
+  };
+  add(BG.hip, M.black, root, 0, 0.16, 0);
+  const legs = [];
+  for (const sx of [-1, 1]) {
+    const pv = new THREE.Group(); pv.position.set(sx * 0.49, 0.04, 0); root.add(pv);
+    add(BG.leg, M.black, pv, 0, -0.68, 0);
+    add(BG.foot, M.black, pv, 0, -1.33, 0.1);
+    legs.push(pv);
+  }
+  add(BG.torso, M_torso, root, 0, 0.32, 0);
+  const arms = [];
+  for (const sx of [-1, 1]) {
+    const pv = new THREE.Group(); pv.position.set(sx * 0.86, SHOULDER_Y, 0); root.add(pv);
+    const inner = new THREE.Group(); inner.rotation.z = sx * 0.1; pv.add(inner);
+    add(BG.arm, M.black, inner, 0, -0.48, 0);
+    add(BG.wrist, M.yellow, inner, 0, -0.98, 0);
+    const hd = add(BG.hand, M.yellow, inner, 0, -1.15, 0.0);
+    hd.rotation.set(0, Math.PI / 2, Math.PI * 0.72);
+    arms.push(pv);
+  }
+  add(BG.neck, M.yellow, root, 0, 1.89, 0);
+  const head = add(BG.head, M_face, root, 0, 1.93, 0);
+  add(BG.helmet, M.black, root, 0, 2.53, 0);
+  for (const sx of [-1, 1]) {
+    const ant = add(BG.antenna, M.black, root, sx * 0.24, 3.08, 0.02);
+    ant.scale.x = sx;
+    add(BG.ball, M.black, root, sx * (0.24 + BG.antTip.x), 3.08 + BG.antTip.y, 0.02 + BG.antTip.z);
+  }
+  const wings = [];
+  for (const sx of [-1, 1]) {
+    for (const big of [true, false]) {
+      const pv = new THREE.Group(); pv.position.set(sx * 0.3, big ? 1.55 : 1.2, -0.5); root.add(pv);
+      const flip = new THREE.Group(); flip.scale.x = sx; pv.add(flip);
+      const w = new THREE.Mesh(big ? BG.wing : BG.wingSmall, M_wing); w.renderOrder = 2;
+      flip.add(w);
+      wings.push({ pv: flip, big, sx });
+    }
+  }
+  const held = new THREE.Group(); root.add(held);
+  root.scale.setScalar(BEE_S);
+  return { root, legs, arms, wings, held, head };
+}
+
+const tmpV = new THREE.Vector3();
+const tmpE = new THREE.Euler();
+function poseBee(bee, pose, tau, seed) {
+  bee.root.position.copy(pose.pos);
+  bee.root.rotation.set(pose.lean, pose.yaw, pose.roll || 0, 'YXZ');
+  for (let i = 0; i < 2; i++) {
+    bee.arms[i].rotation.x = pose.arm + (pose.armSplit || 0) * (i ? 1 : -1);
+  }
+  const sw = Math.sin(TAU * 2 * tau + seed);
+  bee.legs[0].rotation.x = 0.22 + 0.2 * sw;
+  bee.legs[1].rotation.x = 0.22 - 0.2 * sw;
+  const f = Math.sin(TAU * 16 * tau + seed);
+  for (const w of bee.wings) {
+    w.pv.rotation.set(0, w.big ? (-0.55 + 0.6 * f) : (-0.35 + 0.5 * f), w.big ? (0.42 + 0.22 * f) : (-0.12 + 0.18 * f));
+  }
+  anchorLocal(pose.arm, bee.held.position);
+}
+// bee-local point -> world (pure function, no scene graph)
+function beeToWorld(pose, local, out) {
+  tmpE.set(pose.lean, pose.yaw, pose.roll || 0, 'YXZ');
+  return out.copy(local).multiplyScalar(BEE_S).applyEuler(tmpE).add(pose.pos);
+}
+
+// ---------------------------------------------------------------------
+// crews: builder (tosses bricks), honey bee (pours), capper (seals)
+const BZ0 = -0.9, BDR = 2.4, BHOLD = 0.8;
+function builderTrack(a) {
+  const v = BDR / BHOLD;
+  if (a < BHOLD) return BZ0 + v * a;
+  const s = (a - BHOLD) / (1 - BHOLD);
+  return hermite(BZ0 + BDR, BZ0 + P, v * (1 - BHOLD), v * (1 - BHOLD), s);
+}
+function tossInfo(a) {
+  const iLast = Math.min(NP - 1, Math.floor(a / TOSS_DT + 1e-9));
+  const sLast = iLast * TOSS_DT;
+  const sNext = iLast < NP - 1 ? (iLast + 1) * TOSS_DT : 1.0;
+  return { q: (a - sLast) / (sNext - sLast), nextIdx: iLast < NP - 1 ? iLast + 1 : 0 };
+}
+const armToss = q => -1.2 + 0.45 * (1 - smooth(0, 0.4, q)) - 0.4 * smooth(0.55, 1, q);
+
+function builderPose(c, tau, out) {
+  const ph = colPhase(c), ab = tau - ph, k = Math.floor(ab), a = ab - k;
+  out.pos.set(
+    colX(c) + 0.35 * Math.sin(TAU * 2 * tau + c * 1.7),
+    6.45 + 0.16 * Math.sin(TAU * 4 * tau + c * 2.1),
+    (k + ph) * P + builderTrack(a));
+  out.yaw = 0.14 * Math.sin(TAU * tau + c);
+  out.lean = 0.14;
+  out.roll = 0.05 * Math.sin(TAU * 2 * tau + c);
+  const ti = tossInfo(a);
+  out.arm = armToss(ti.q);
+  out.armSplit = 0;
+  out.q = ti.q; out.nextIdx = ti.nextIdx; out.a = a;
+  return out;
+}
+const HZ = -2.15;
+function honeyPose(c, tau, out) {
+  const ph = colPhase(c), ah = tau - ph - 1.2, k = Math.floor(ah), a = ah - k; // a=0 <-> cell age 1.2
+  const T = k + ph;
+  let dz = 0;
+  if (a > 0.85) dz = P * hermite(0, 1, 0, 0, (a - 0.85) / 0.15);
+  out.pos.set(colX(c) + 0.2 * Math.sin(TAU * 2 * tau + c * 3.1), 6.1 + 0.14 * Math.sin(TAU * 4 * tau + 1 + c) + 0.6 * Math.sin(Math.PI * clamp01((a - 0.85) / 0.15)), T * P + HZ + dz);
+  out.yaw = 0.1 * Math.sin(TAU * tau + 2 + c);
+  out.lean = 0.1;
+  out.roll = 0;
+  out.arm = -0.95;
+  out.armSplit = 0;
+  const cellAge = a + 1.2;
+  out.tilt = smooth(1.13, 1.25, cellAge) * (1 - smooth(2.0, 2.1, cellAge));
+  out.T = T; out.cellAge = cellAge;
+  return out;
+}
+const CZ = -1.55;
+function capperPose(c, tau, out) {
+  const ph = colPhase(c), ac = tau - ph - 2.0, k = Math.floor(ac), a = ac - k; // a=0 <-> cell age 2.0
+  const T = k + ph;
+  let dz = 0;
+  if (a > 0.62) dz = P * hermite(0, 1, 0, 0, (a - 0.62) / 0.38);
+  const dip = Math.exp(-Math.pow((a - 0.34) / 0.11, 2));
+  out.pos.set(colX(c) + 0.25 * Math.sin(TAU * 2 * tau + c * 0.7), 6.55 - 0.55 * dip + 0.15 * Math.sin(TAU * 4 * tau + 2 + c) + 0.7 * Math.sin(Math.PI * clamp01((a - 0.62) / 0.38)), T * P + CZ + dz);
+  out.yaw = 0.1 * Math.sin(TAU * tau + 4 + c);
+  out.lean = 0.12;
+  out.roll = 0;
+  const rel = smooth(0.38, 0.5, a) * (1 - smooth(0.62, 0.9, a));
+  out.arm = -1.12 + 0.55 * rel;
+  out.armSplit = 0;
+  out.a = a; out.T = T;
+  return out;
+}
+const newPose = () => ({ pos: new THREE.Vector3(), yaw: 0, lean: 0, roll: 0, arm: -1, armSplit: 0 });
+
+// ---------------------------------------------------------------------
+// camera
+function setCamera(u) {
+  const tz = P * u + CAM.zt;
+  camera.position.set(0, CAM.ty + CAM.dist * Math.sin(CAM.pitch), tz + CAM.dist * Math.cos(CAM.pitch));
+  camera.lookAt(0, CAM.ty, tz);
+  camera.updateMatrixWorld();
+}
+function fitCamera(w, h) {
+  const aspect = w / h, a0 = 9 / 16;
+  const v0 = THREE.MathUtils.degToRad(CAM.fov916);
+  const h0 = 2 * Math.atan(Math.tan(v0 / 2) * a0);
+  camera.fov = aspect < a0 ? THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(h0 / 2) / aspect)) : CAM.fov916;
+  camera.aspect = aspect;
+  camera.updateProjectionMatrix();
+}
+
+// ---------------------------------------------------------------------
+// world content (rebuilt on resize so any aspect is covered)
+let world = null;
+const FAR = 150;
+function footprintBox() {
+  const box = { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
+  for (const u of [0, 1]) {
+    setCamera(u);
+    for (const [nx, ny] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 1], [0, -1]]) {
+      const d = new THREE.Vector3(nx, ny, 0.5).unproject(camera).sub(camera.position).normalize();
+      const t = d.y < -1e-3 ? Math.min(-camera.position.y / d.y, FAR) : FAR;
+      const p = camera.position.clone().addScaledVector(d, t);
+      box.x0 = Math.min(box.x0, p.x); box.x1 = Math.max(box.x1, p.x);
+      box.z0 = Math.min(box.z0, p.z); box.z1 = Math.max(box.z1, p.z);
+    }
+  }
+  return box;
+}
+
+const SEQ = [['e', 180, 240], ['v', 240], ['e', 240, 300], ['v', 300], ['e', 300, 360]];
+function buildWorld() {
+  if (world) { scene.remove(world.group); world.group.traverse(o => { if (o.isInstancedMesh) o.dispose(); }); }
+  const group = new THREE.Group(); scene.add(group);
+  const box = footprintBox();
+  const mx = R + 3;
+  const cMin = Math.floor((box.x0 - mx) / CS), cMax = Math.ceil((box.x1 + mx) / CS);
+  const zMin = Math.max(box.z0 - mx, -FAR - 40), zMax = box.z1 + mx + 6;
+
+  const cells = [];
+  for (let c = cMin; c <= cMax; c++) {
+    const ph = colPhase(c);
+    for (let k = Math.floor(zMin / P) - 1; k <= Math.ceil(zMax / P) + 1; k++) {
+      const T = k + ph, z = T * P;
+      if (z < zMin || z > zMax || T > 1.2) continue;
+      const x = colX(c);
+      const pieces = [];
+      for (let l = 0; l < NL; l++) {
+        const order = l % 2 ? [...SEQ].reverse() : SEQ;
+        order.forEach((s, j) => {
+          const i = l * 5 + j;
+          const y = l * BH + BH / 2 - 0.01;
+          if (s[0] === 'e') {
+            const A = hexV(x, z, s[1]), B = hexV(x, z, s[2]);
+            const mid = A.clone().add(B).multiplyScalar(0.5); mid.y = y;
+            let yaw = Math.atan2(-(B.z - A.z), B.x - A.x);
+            // brick is symmetric: pick yaw closest to 0 for the nicest flight
+            while (yaw > Math.PI / 2) yaw -= Math.PI;
+            while (yaw < -Math.PI / 2) yaw += Math.PI;
+            pieces.push({ type: 0, i, l, pos: mid, yaw });
+          } else {
+            const V = hexV(x, z, s[1]); V.y = y;
+            pieces.push({ type: 1, i, l, pos: V, yaw: 0 });
+          }
+        });
+      }
+      cells.push({ c, T, x, z, pieces });
+    }
+  }
+
+  const mk = (geo, mat, n, shadow = true) => {
+    const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    m.frustumCulled = false; m.castShadow = shadow; m.receiveShadow = true;
+    group.add(m); return m;
+  };
+  const edges = mk(G.edge, M.wall, cells.length * 9);
+  const corners = mk(G.corner, M.wall, cells.length * 6);
+  const honey = mk(G.honey, M.honey, cells.length, false);
+  honey.renderOrder = 1;
+  const caps = mk(G.cap, M.cap, cells.length);
+
+  // baseplate
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(1200, 1, 1200), M.base);
+  plate.position.y = -0.5; plate.receiveShadow = true; group.add(plate);
+  const sx0 = Math.floor(box.x0 - 2), sx1 = Math.ceil(box.x1 + 2);
+  const sz0 = Math.floor(-2.7 * P - R - 2), sz1 = Math.ceil(box.z1 + 3);
+  const studs = [];
+  for (let x = sx0; x <= sx1; x++) for (let z = sz0; z <= sz1; z++) studs.push([x, z]);
+  const bs = mk(G.baseStud, M.base, studs.length);
+  const m4 = new THREE.Matrix4();
+  studs.forEach(([x, z], i) => bs.setMatrixAt(i, m4.makeTranslation(x, 0, z)));
+  bs.count = studs.length; bs.instanceMatrix.needsUpdate = true;
+
+  // crews: only for columns that can be seen
+  const crews = [];
+  const p = newPose();
+  const seen = (pt) => { const v = pt.clone().project(camera); return Math.abs(v.x) < 1.45 && v.y > -1.5 && v.y < 1.5; };
+  for (let c = cMin; c <= cMax; c++) {
+    const vis = { b: false, h: false, cp: false };
+    for (const u of [0, 0.25, 0.5, 0.75]) {
+      setCamera(u);
+      if (seen(builderPose(c, u, p).pos)) vis.b = true;
+      if (c === 0 && seen(honeyPose(c, u, p).pos)) vis.h = true;
+      if (seen(capperPose(c, u, p).pos)) vis.cp = true;
+    }
+    if (vis.b) {
+      const bee = makeBee(); group.add(bee.root);
+      const hb = { edge: new THREE.Mesh(G.edge, M.wall), corner: new THREE.Mesh(G.corner, M.wall) };
+      for (const m of Object.values(hb)) { m.castShadow = true; bee.held.add(m); }
+      crews.push({ kind: 'b', c, bee, hb, seed: c * 1.3 });
+    }
+    if (vis.h) {
+      const bee = makeBee(); group.add(bee.root);
+      const potG = new THREE.Group(); bee.held.add(potG);
+      potG.scale.setScalar(1.0);
+      const pot = new THREE.Mesh(BG.pot, M.pot); pot.castShadow = true; pot.position.y = -0.45; potG.add(pot);
+      const ph = new THREE.Mesh(BG.potHoney, M.honey); ph.position.y = -0.45 + 0.92; potG.add(ph);
+      const spout = new THREE.Object3D(); spout.position.set(0, -0.45 + 1.0, 0.5); potG.add(spout);
+      const stream = new THREE.Mesh(BG.stream, M.honey); stream.renderOrder = 1; group.add(stream);
+      crews.push({ kind: 'h', c, bee, potG, spout, stream, seed: c * 2.1 + 1 });
+    }
+    if (vis.cp) {
+      const bee = makeBee(); group.add(bee.root);
+      const cap = new THREE.Mesh(G.cap, M.cap); cap.castShadow = true;
+      cap.scale.setScalar(1 / BEE_S); cap.position.set(0, -0.15, 0.95);
+      bee.held.add(cap);
+      crews.push({ kind: 'c', c, bee, cap, seed: c * 0.7 + 2 });
+    }
+  }
+  const capCols = new Set(crews.filter(c => c.kind === 'c').map(c => c.c));
+  world = { group, cells, edges, corners, honey, caps, crews, box, capCols };
+
+  // the shadow frustum stays fixed in world space for the whole loop
+  const centerZ = P * 0.5 + CAM.zt - 6;
+  const ld = new THREE.Vector3(-0.62, 1.0, 0.42).normalize();
+  sun.target.position.set(0, 0, centerZ);
+  sun.position.copy(sun.target.position).addScaledVector(ld, 90);
+  sun.target.updateMatrixWorld();
+  sc.updateProjectionMatrix();
+}
+
+// ---------------------------------------------------------------------
+// per-frame update
+const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), sv = new THREE.Vector3(), pv = new THREE.Vector3();
+const eul = new THREE.Euler();
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+const pA = newPose(), pB = newPose();
+const handLocal = new THREE.Vector3();
+const startW = new THREE.Vector3();
+const honeyLevel = age => HONEY_MAX * smoother((age - HONEY_A0) / (HONEY_A1 - HONEY_A0));
+
+function update(u) {
+  const tau = u;
+  setCamera(u);
+  const W = world;
+  let ne = 0, nc = 0, nh = 0, ncap = 0;
+
+  for (const cell of W.cells) {
+    const age = tau - cell.T;
+    if (age < 0) continue;
+
+    // ---- bricks
+    for (const pc of cell.pieces) {
+      const S = pc.i * TOSS_DT;
+      if (age < S) continue;
+      if (age > 3.6 && pc.l < NL - 1) continue;
+      const L = S + FD;
+      let yaw = pc.yaw, tumble = 0, sy = 1, sxz = 1;
+      if (age < L) {
+        const p = (age - S) / FD;
+        builderPose(cell.c, cell.T + S, pA);
+        anchorLocal(-1.6, handLocal);
+        beeToWorld(pA, handLocal, startW);
+        pv.set(lerp(startW.x, pc.pos.x, p), lerp(startW.y, pc.pos.y, p) + 1.1 * 4 * p * (1 - p), lerp(startW.z, pc.pos.z, p));
+        yaw = lerp(pA.yaw, pc.yaw, smoother(p));
+        tumble = Math.sin(Math.PI * p) * 0.45;
+      } else {
+        pv.copy(pc.pos);
+        const k = (age - L) / 0.04;
+        if (k < 1) {
+          const b = Math.sin(Math.PI * k) * (1 - 0.3 * k);
+          sy = 1 - 0.2 * b; sxz = 1 + 0.08 * b;
+          pv.y = pc.l * BH + (BH / 2 - 0.01) * sy;
+        }
+      }
+      eul.set(tumble, yaw, 0, 'YXZ'); q.setFromEuler(eul);
+      sv.set(sxz, sy, sxz);
+      mtx.compose(pv, q, sv);
+      if (pc.type === 0) W.edges.setMatrixAt(ne++, mtx); else W.corners.setMatrixAt(nc++, mtx);
+    }
+
+    // ---- honey
+    if (age > HONEY_A0 && age < CAP_LAND + 0.2) {
+      const lv = honeyLevel(age);
+      pv.set(cell.x, 0.02, cell.z); q.identity(); sv.set(1, Math.max(lv, 0.001), 1);
+      mtx.compose(pv, q, sv); W.honey.setMatrixAt(nh++, mtx);
+    }
+
+    // ---- wax cap
+    if (age >= CAP_DROP) {
+      const rest = WALL_TOP - 0.53;
+      let sy = 1, sxz = 1;
+      if (age < CAP_LAND) {
+        const p = (age - CAP_DROP) / (CAP_LAND - CAP_DROP);
+        capperPose(cell.c, cell.T + CAP_DROP, pB);
+        anchorLocal(pB.arm, handLocal); handLocal.add(tmpV.set(0, -0.15, 0.95));
+        beeToWorld(pB, handLocal, startW);
+        pv.set(lerp(startW.x, cell.x, p), lerp(startW.y, rest, p * p), lerp(startW.z, cell.z, p));
+        if (!W.capCols.has(cell.c)) { const g = smooth(0, 0.4, p); sxz = g; sy = g; }
+      } else {
+        pv.set(cell.x, rest, cell.z);
+        const k = (age - CAP_LAND) / 0.09;
+        if (k < 1) {
+          const b = Math.sin(Math.PI * k) * (1 - k);
+          pv.y = rest + 0.35 * Math.max(0, Math.sin(Math.PI * Math.min(1, k * 1.6))) * (1 - k);
+          sy = 1 - 0.25 * Math.max(0, Math.sin(Math.PI * Math.min(1, k * 4))) * (1 - k) + 0 * b;
+          sxz = 1 + 0.05 * Math.max(0, Math.sin(Math.PI * Math.min(1, k * 4)));
+        }
+      }
+      q.identity(); sv.set(sxz, sy, sxz); mtx.compose(pv, q, sv);
+      W.caps.setMatrixAt(ncap++, mtx);
+    }
+  }
+  W.edges.count = ne; W.corners.count = nc; W.honey.count = nh; W.caps.count = ncap;
+  for (const m of [W.edges, W.corners, W.honey, W.caps]) m.instanceMatrix.needsUpdate = true;
+
+  // ---- bees
+  for (const cr of W.crews) {
+    if (cr.kind === 'b') {
+      builderPose(cr.c, tau, pA);
+      poseBee(cr.bee, pA, tau, cr.seed);
+      const nextType = SEQ[cr.nextIdxCache = (pA.nextIdx % 5)][0] === 'e' ? 0 : 1;
+      const s = (0.001 + smooth(0.0, 0.3, pA.q)) / BEE_S;
+      cr.hb.edge.visible = nextType === 0; cr.hb.corner.visible = nextType === 1;
+      for (const m of [cr.hb.edge, cr.hb.corner]) { m.scale.setScalar(s); m.rotation.set(0, 0, 0); }
+    } else if (cr.kind === 'h') {
+      honeyPose(cr.c, tau, pA);
+      poseBee(cr.bee, pA, tau, cr.seed);
+      cr.potG.rotation.x = 1.35 * pA.tilt;
+      cr.bee.root.updateMatrixWorld(true);
+      const sp = cr.spout.getWorldPosition(tmpV);
+      const age = pA.cellAge;
+      const surf = Math.max(0.15, honeyLevel(age));
+      const s0 = 1.24, s1 = 2.0, fall = 0.045;
+      if (age > s0 && age < s1 + fall) {
+        const full = sp.y - surf;
+        let top = sp.y, bot = surf;
+        if (age < s0 + fall) bot = sp.y - full * Math.pow((age - s0) / fall, 2);
+        if (age > s1) top = sp.y - full * Math.pow((age - s1) / fall, 2);
+        cr.stream.visible = top - bot > 0.02;
+        cr.stream.position.set(sp.x, top, sp.z);
+        const wob = 1 + 0.12 * Math.sin(TAU * 12 * tau);
+        cr.stream.scale.set(wob, Math.max(0.01, top - bot), wob);
+      } else cr.stream.visible = false;
+    } else {
+      capperPose(cr.c, tau, pA);
+      poseBee(cr.bee, pA, tau, cr.seed);
+      const a = pA.a;
+      let s = 0;
+      if (a < 0.38) s = 1; else if (a > 0.7) s = smooth(0.7, 0.86, a);
+      cr.cap.visible = s > 0.001;
+      cr.cap.scale.setScalar(Math.max(0.001, s) / BEE_S);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  fitCamera(w, h);
+  buildWorld();
+}
+resize();
+
+if (CAPTURE) {
+  window.__renderAt = (u) => { update(u); renderer.render(scene, camera); return renderer.domElement.toDataURL('image/png'); };
+  window.__ready = true;
+} else {
+  let rt;
+  window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(resize, 120); });
+  const t0 = performance.now();
+  const frame = (now) => {
+    const u = (((now - t0) / 1000) % LOOP_SECONDS) / LOOP_SECONDS;
+    update(u);
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  };
+  update(0); renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
